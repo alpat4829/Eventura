@@ -6,43 +6,89 @@ if (session_status() == PHP_SESSION_NONE) {
     session_start();
 }
 
-// 1. Ambil Parameter Pencarian (Opsional)
-$search = $_GET['search'] ?? '';
+// --- 1. LOGIKA AJAX HANDLER ---
+if (isset($_GET['ajax']) && $_GET['ajax'] == 1) {
+    $search = $_GET['search'] ?? '';
+    $category_id = $_GET['category'] ?? '';
+    $sort = $_GET['sort'] ?? 'newest';
+    $page = isset($_GET['page']) ? (int)$_GET['page'] : 1;
+    $limit = 6;
+    $offset = ($page - 1) * $limit;
 
-// 2. Ambil Data Event dari Database dengan filter STATUS 'approved'
-$events = [];
-try {
-    // Menambahkan filter e.status = 'approved' agar event pending tidak tampil
-    $sql = "
-        SELECT 
-            e.*, 
-            u.first_name AS organizer_name, 
-            c.name AS category_name
-        FROM events e
-        JOIN users u ON e.organizer_id = u.id
-        JOIN categories c ON e.category_id = c.id
-        WHERE e.status = 'approved'
-    ";
+    $where = ["e.status = 'approved'"];
+    $params = [];
 
-    // Logika jika ada pencarian judul
     if (!empty($search)) {
-        $sql .= " AND e.title LIKE :search";
+        $where[] = "e.title LIKE ?";
+        $params[] = "%$search%";
+    }
+    if (!empty($category_id)) {
+        $where[] = "e.category_id = ?";
+        $params[] = $category_id;
     }
 
-    $sql .= " ORDER BY e.start_date_time ASC";
+    $order_by = "e.created_at DESC";
+    if ($sort == 'near') $order_by = "e.start_date_time ASC";
+    if ($sort == 'cheap') $order_by = "e.price ASC";
+
+    $where_sql = implode(" AND ", $where);
+
+    $stmt_count = $pdo->prepare("SELECT COUNT(*) FROM events e WHERE $where_sql");
+    $stmt_count->execute($params);
+    $total_events = $stmt_count->fetchColumn();
+    $total_pages = ceil($total_events / $limit);
+
+    $sql = "SELECT e.*, u.first_name AS organizer_name, c.name AS category_name
+            FROM events e
+            JOIN users u ON e.organizer_id = u.id
+            JOIN categories c ON e.category_id = c.id
+            WHERE $where_sql
+            ORDER BY $order_by
+            LIMIT $limit OFFSET $offset";
 
     $stmt = $pdo->prepare($sql);
+    $stmt->execute($params);
+    $ajax_events = $stmt->fetchAll();
 
-    if (!empty($search)) {
-        $stmt->bindValue(':search', '%' . $search . '%');
+    if (empty($ajax_events)) {
+        echo '<div class="col-12 text-center py-5"><h4 class="text-muted">Event tidak ditemukan.</h4></div>';
+    } else {
+        foreach ($ajax_events as $event) {
+            $price = $event['is_free'] ? 'Gratis' : 'Rp ' . number_format($event['price'], 0, ',', '.');
+            $date = date('d M, H:i', strtotime($event['start_date_time']));
+?>
+            <div class="col-lg-4 col-md-6 wow fadeInUp" data-wow-delay="0.1s">
+                <div class="course-item bg-light h-100 shadow-sm overflow-hidden" style="border-radius: 15px;">
+                    <div class="position-relative overflow-hidden">
+                        <img class="img-fluid w-100" src="<?php echo htmlspecialchars($event['image_url']); ?>" style="height: 240px; object-fit: cover;">
+                        <div class="bg-white text-primary fw-bold position-absolute top-0 start-0 m-3 py-1 px-3 rounded-pill" style="font-size: 0.8rem;">
+                            <?php echo htmlspecialchars($event['category_name']); ?>
+                        </div>
+                        <div class="w-100 d-flex justify-content-center position-absolute bottom-0 start-0 mb-4">
+                            <a href="event-detail.php?id=<?php echo $event['id']; ?>" class="flex-shrink-0 btn btn-sm btn-primary px-3 border-end" style="border-radius: 30px 0 0 30px;">Detail</a>
+                            <a href="event-detail.php?id=<?php echo $event['id']; ?>" class="flex-shrink-0 btn btn-sm btn-primary px-3" style="border-radius: 0 30px 30px 0;"><?php echo isset($_SESSION['user_id']) ? 'Gabung' : 'Masuk'; ?></a>
+                        </div>
+                    </div>
+                    <div class="text-center p-4 pb-0">
+                        <h3 class="mb-2 text-primary"><?php echo $price; ?></h3>
+                        <h5 class="mb-4 text-truncate"><?php echo htmlspecialchars($event['title']); ?></h5>
+                    </div>
+                    <div class="d-flex border-top bg-white">
+                        <small class="flex-fill text-center border-end py-2"><i class="fa fa-calendar-alt text-primary me-2"></i><?php echo $date; ?></small>
+                        <small class="flex-fill text-center border-end py-2 text-truncate px-2"><i class="fa fa-map-marker-alt text-primary me-2"></i><?php echo htmlspecialchars($event['location']); ?></small>
+                        <small class="flex-fill text-center py-2 text-truncate px-2"><i class="fa fa-user text-primary me-2"></i><?php echo htmlspecialchars($event['organizer_name']); ?></small>
+                    </div>
+                </div>
+            </div>
+<?php
+        }
+        echo "<input type='hidden' id='ajax-total-pages' value='$total_pages'>";
+        echo "<input type='hidden' id='ajax-current-page' value='$page'>";
     }
-
-    $stmt->execute();
-    $events = $stmt->fetchAll();
-} catch (Exception $e) {
-    // Handle error diam-diam
+    exit;
 }
 
+$categories = $pdo->query("SELECT * FROM categories ORDER BY name ASC")->fetchAll();
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -51,10 +97,9 @@ try {
     <meta charset="utf-8">
     <title>Eventura - Petualangan Event</title>
     <meta content="width=device-width, initial-scale=1.0" name="viewport">
-     <link rel="icon" href="../public/assets/img/thislogo.png" type="image/png">
+    <link rel="icon" href="assets/img/thislogo.png" type="image/png">
 
-
-    <!-- Google Web Fonts (Sesuai Template) -->
+    <!-- Google Web Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600&family=Nunito:wght@600;700;800&display=swap" rel="stylesheet">
@@ -72,7 +117,93 @@ try {
 
     <!-- Template Stylesheet -->
     <link href="assets/css/style.css" rel="stylesheet">
-</head>
+    <style>
+        /* 🟢 MODERN DROPDOWN & FILTER CSS */
+        .filter-section-container {
+            background: #ffffff;
+            border-radius: 30px;
+            box-shadow: 0 10px 40px rgba(0, 0, 0, 0.08);
+            padding: 25px;
+            margin-bottom: 40px;
+            position: relative;
+            z-index: 10;
+            border: 1px solid #f0f0f0;
+        }
+
+        .input-icon-wrapper {
+            position: relative;
+            width: 100%;
+        }
+
+        .input-icon-wrapper i {
+            position: absolute;
+            left: 20px;
+            top: 50%;
+            transform: translateY(-50%);
+            color: #06BBCC;
+            z-index: 10;
+        }
+
+        .modern-filter-control {
+            border-radius: 50px !important;
+            height: 55px !important;
+            padding-left: 50px !important;
+            padding-right: 20px !important;
+            border: 1px solid #eef0f2 !important;
+            background-color: #f8f9fa !important;
+            font-size: 0.95rem;
+            font-weight: 500;
+            transition: all 0.3s ease;
+        }
+
+        .modern-filter-control:focus {
+            background-color: #fff !important;
+            border-color: #06BBCC !important;
+            box-shadow: 0 0 0 4px rgba(6, 187, 204, 0.1) !important;
+        }
+
+        /* Customizing the Select arrows */
+        select.modern-filter-control {
+            appearance: none;
+            background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3cpath fill='none' stroke='%23343a40' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='m2 5 6 6 6-6'/%3e%3c/svg%3e");
+            background-repeat: no-repeat;
+            background-position: right 20px center;
+            background-size: 16px 12px;
+            padding-right: 45px !important;
+        }
+
+        /* Pagination Style */
+        .pagination .page-link {
+            border-radius: 50px;
+            margin: 0 4px;
+            width: 45px;
+            height: 45px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 700;
+            color: #444;
+            border: 1px solid #eee;
+        }
+
+        .pagination .page-item.active .page-link {
+            background-color: #06BBCC;
+            border-color: #06BBCC;
+            color: #fff;
+            box-shadow: 0 4px 10px rgba(6, 187, 204, 0.3);
+        }
+
+        #loader {
+            display: none;
+            text-align: center;
+            width: 100%;
+            padding: 40px;
+        }
+
+        .course-item:hover {
+            transform: translateY(-8px);
+        }
+    </style>
 
 <body>
     <!-- Navbar Start -->
@@ -244,101 +375,68 @@ try {
             </div>
         </div>
     </div>
-
-    <!-- 🟢 EVENT LISTING DARI PHP (Digabung dengan Style Template) -->
+    <!-- Event Listing Section -->
     <div class="container-xxl py-5" id="events-section">
         <div class="container">
-
-            <!-- Judul Section -->
             <div class="text-center wow fadeInUp" data-wow-delay="0.1s">
                 <h6 class="section-title bg-white text-center text-primary px-3">Daftar Event</h6>
                 <h1 class="mb-5">Event Terbaru & Populer</h1>
             </div>
 
-            <!-- Grid Card Event -->
-            <div class="row g-4 justify-content-center">
-
-                <?php if (empty($events)): ?>
-                    <div class="col-12 text-center">
-                        <div class="alert alert-info" role="alert">
-                            <h4 class="alert-heading">Belum ada event!</h4>
-                            <p>Saat ini belum ada event yang tersedia atau diverifikasi. Jadilah yang pertama membuat event!</p>
-                            <hr>
-                            <a href="create-event.php" class="btn btn-primary">Buat Event Sekarang</a>
+            <!-- 🟢 FILTER & SEARCH MODERN (INSTANT) -->
+            <div class="filter-section-container wow fadeInUp" data-wow-delay="0.2s">
+                <div class="row g-3">
+                    <div class="col-lg-4">
+                        <div class="input-icon-wrapper">
+                            <i class="fa fa-search"></i>
+                            <input type="text" id="search-input" class="form-control modern-filter-control" placeholder="Cari nama event...">
                         </div>
                     </div>
-                <?php else: ?>
-
-                    <?php foreach ($events as $event): ?>
-                        <div class="col-lg-4 col-md-6 wow fadeInUp" data-wow-delay="0.1s">
-                            <div class="course-item bg-light h-100 shadow-sm overflow-hidden" style="border-radius: 15px;">
-
-                                <!-- 1. Gambar Event -->
-                                <div class="position-relative overflow-hidden">
-                                    <img class="img-fluid w-100" src="<?php echo htmlspecialchars($event['image_url']); ?>" alt="<?php echo htmlspecialchars($event['title']); ?>" style="height: 240px; object-fit: cover;">
-
-                                    <!-- Badge Kategori di Atas Gambar -->
-                                    <div class="bg-white text-primary fw-bold position-absolute top-0 start-0 m-3 py-1 px-3 rounded-pill" style="border-radius: 8px;">
-                                        <?php echo htmlspecialchars($event['category_name']); ?>
-                                    </div>
-
-                                    <!-- Overlay Tombol -->
-                                    <div class="w-100 d-flex justify-content-center position-absolute bottom-0 start-0 mb-4">
-                                        <a href="event-detail.php?id=<?php echo $event['id']; ?>" class="flex-shrink-0 btn btn-sm btn-primary px-3 border-end" style="border-radius: 30px 0 0 30px;">Lihat Detail</a>
-                                        <?php if (isset($_SESSION['user_id'])): ?>
-                                            <a href="event-detail.php?id=<?php echo $event['id']; ?>" class="flex-shrink-0 btn btn-sm btn-primary px-3" style="border-radius: 0 30px 30px 0;">Gabung</a>
-                                        <?php else: ?>
-                                            <a href="login.php" class="flex-shrink-0 btn btn-sm btn-primary px-3" style="border-radius: 0 30px 30px 0;">Masuk</a>
-                                        <?php endif; ?>
-                                    </div>
-                                </div>
-
-                                <!-- 2. Konten Card -->
-                                <div class="text-center p-4 pb-0">
-                                    <div class="d-flex justify-content-between align-items-center mb-3">
-                                        <h3 class="mb-0 text-primary">
-                                            <?php echo $event['is_free'] ? 'Gratis' : 'Rp ' . number_format($event['price'], 0, ',', '.'); ?>
-                                        </h3>
-                                    </div>
-
-                                    <!-- Judul Event -->
-                                    <h5 class="mb-4 text-truncate" title="<?php echo htmlspecialchars($event['title']); ?>">
-                                        <?php echo htmlspecialchars($event['title']); ?>
-                                    </h5>
-                                </div>
-
-                                <!-- 3. Footer Card (Info Tambahan) -->
-                                <div class="d-flex border-top bg-white">
-                                    <!-- Tanggal -->
-                                    <small class="flex-fill text-center border-end py-2">
-                                        <i class="fa fa-calendar-alt text-primary me-2"></i>
-                                        <?php echo date('d M, H:i', strtotime($event['start_date_time'])); ?>
-                                    </small>
-
-                                    <!-- Lokasi -->
-                                    <small class="flex-fill text-center border-end py-2 text-truncate" style="max-width: 100px;" title="<?php echo htmlspecialchars($event['location']); ?>">
-                                        <i class="fa fa-map-marker-alt text-primary me-2"></i>
-                                        <?php echo htmlspecialchars($event['location']); ?>
-                                    </small>
-
-                                    <!-- Organizer -->
-                                    <small class="flex-fill text-center py-2 text-truncate" style="max-width: 100px;">
-                                        <i class="fa fa-user text-primary me-2"></i>
-                                        <?php echo htmlspecialchars($event['organizer_name']); ?>
-                                    </small>
-                                </div>
-
-                            </div>
+                    <div class="col-lg-3">
+                        <div class="input-icon-wrapper">
+                            <i class="fa fa-th-large"></i>
+                            <select id="category-select" class="form-select modern-filter-control">
+                                <option value="">Semua Kategori</option>
+                                <?php foreach ($categories as $cat): ?>
+                                    <option value="<?php echo $cat['id']; ?>"><?php echo htmlspecialchars($cat['name']); ?></option>
+                                <?php endforeach; ?>
+                            </select>
                         </div>
-                    <?php endforeach; ?>
+                    </div>
+                    <div class="col-lg-3">
+                        <div class="input-icon-wrapper">
+                            <i class="fa fa-sort-amount-down"></i>
+                            <select id="sort-select" class="form-select modern-filter-control">
+                                <option value="newest">Terbaru</option>
+                                <option value="near">Waktu Terdekat</option>
+                                <option value="cheap">Harga Termurah</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="col-lg-2">
+                        <button onclick="resetFilters()" class="btn btn-outline-primary w-100 h-100 rounded-pill fw-bold transition">Reset</button>
+                    </div>
+                </div>
+            </div>
 
-                <?php endif; ?>
+            <div id="loader">
+                <div class="spinner-border text-primary" role="status"></div>
+                <p class="mt-2 text-secondary">Sedang mencari...</p>
+            </div>
 
+            <div class="row g-4 justify-content-center" id="event-grid-container">
+                <!-- Hasil AJAX Masuk Sini -->
+            </div>
+
+            <div class="row mt-5">
+                <div class="col-12">
+                    <ul class="pagination justify-content-center" id="paging-container"></ul>
+                </div>
             </div>
         </div>
     </div>
 
-    <!-- Footer Start -->
+    <!-- Footer -->
     <div class="container-fluid bg-dark text-light footer pt-5 mt-5 wow fadeIn" data-wow-delay="0.1s">
         <div class="container py-5">
             <div class="row g-5">
@@ -352,17 +450,9 @@ try {
                     <p class="mb-2"><i class="fa fa-map-marker-alt me-3"></i>Jalan Eventura No. 123, Padang</p>
                     <p class="mb-2"><i class="fa fa-phone-alt me-3"></i>+62 8526 3404 655</p>
                     <p class="mb-2"><i class="fa fa-envelope me-3"></i>eventura@gmail.com</p>
-                    <div class="d-flex pt-2">
-                        <a class="btn btn-outline-light btn-social" href=""><i class="fab fa-twitter"></i></a>
-                        <a class="btn btn-outline-light btn-social" href=""><i class="fab fa-facebook-f"></i></a>
-                        <a class="btn btn-outline-light btn-social" href=""><i class="fab fa-youtube"></i></a>
-                        <a class="btn btn-outline-light btn-social" href=""><i class="fab fa-linkedin-in"></i></a>
-                    </div>
                 </div>
-
                 <div class="col-lg-4 col-md-6">
                     <h4 class="text-white mb-3">Newsletter</h4>
-                    <p>Dapatkan info event terbaru langsung di inbox Anda.</p>
                     <div class="position-relative mx-auto" style="max-width: 400px;">
                         <input class="form-control border-0 w-100 py-3 ps-4 pe-5" type="text" placeholder="Email Anda">
                         <button type="button" class="btn btn-primary py-2 position-absolute top-0 end-0 mt-2 me-2">Daftar</button>
@@ -373,49 +463,88 @@ try {
         <div class="container">
             <div class="copyright">
                 <div class="row">
-                    <div class="col-md-6 text-center text-md-start mb-3 mb-md-0">
-                        &copy; <a class="border-bottom" href="#">Eventura Project</a>, All Right Reserved.
-                    </div>
+                    <div class="col-md-6 text-center text-md-start mb-3 mb-md-0">&copy; <a class="border-bottom" href="#">Eventura Project</a>, All Right Reserved.</div>
                 </div>
             </div>
         </div>
     </div>
-    <!-- Footer End -->
 
-    <!-- Back to Top -->
-    <a href="#" class="btn btn-lg btn-primary btn-lg-square back-to-top"><i class="bi bi-arrow-up"></i></a>
-
-    <!-- JavaScript Libraries -->
+    <!-- Scripts -->
     <script src="https://code.jquery.com/jquery-3.4.1.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.0.0/dist/js/bootstrap.bundle.min.js"></script>
     <script src="assets/lib/wow/wow.min.js"></script>
-    <script src="assets/lib/easing/easing.min.js"></script>
-    <script src="assets/lib/waypoints/waypoints.min.js"></script>
     <script src="assets/lib/owlcarousel/owl.carousel.min.js"></script>
-
-    <!-- Template Javascript -->
     <script src="assets/js/main.js"></script>
 
-    <!-- 🟢 NOTIFIKASI LOGIN -->
-    <?php if (isset($_SESSION['login_success']) && $_SESSION['login_success']): ?>
-        <?php unset($_SESSION['login_success']); ?>
+    <script>
+        let typingTimer;
+
+        function loadEvents(page = 1) {
+            const search = $('#search-input').val();
+            const category = $('#category-select').val();
+            const sort = $('#sort-select').val();
+            const grid = $('#event-grid-container');
+            const loader = $('#loader');
+            loader.show();
+            grid.css('opacity', '0.5');
+            $.ajax({
+                url: 'index.php',
+                type: 'GET',
+                data: {
+                    ajax: 1,
+                    search: search,
+                    category: category,
+                    sort: sort,
+                    page: page
+                },
+                success: function(response) {
+                    loader.hide();
+                    grid.css('opacity', '1');
+                    grid.html(response);
+                    const totalPages = $('#ajax-total-pages').val();
+                    renderPaging(parseInt(totalPages), page);
+                    new WOW().init();
+                }
+            });
+        }
+
+        function renderPaging(total, current) {
+            const container = $('#paging-container');
+            let html = '';
+            if (total <= 1) {
+                container.html('');
+                return;
+            }
+            for (let i = 1; i <= total; i++) {
+                html += `<li class="page-item ${i === current ? 'active' : ''}">
+                            <a class="page-link" href="javascript:void(0)" onclick="loadEvents(${i})">${i}</a>
+                         </li>`;
+            }
+            container.html(html);
+        }
+
+        function resetFilters() {
+            $('#search-input').val('');
+            $('#category-select').val('');
+            $('#sort-select').val('newest');
+            loadEvents(1);
+        }
+        $(document).ready(function() {
+            loadEvents(1);
+            $('#search-input').on('keyup', function() {
+                clearTimeout(typingTimer);
+                typingTimer = setTimeout(() => loadEvents(1), 500);
+            });
+            $('#category-select, #sort-select').on('change', () => loadEvents(1));
+        });
+    </script>
+
+    <?php if (isset($_SESSION['login_success'])): ?>
         <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
         <script>
-            document.addEventListener('DOMContentLoaded', function() {
-                const Toast = Swal.mixin({
-                    toast: true,
-                    position: 'top-end',
-                    showConfirmButton: false,
-                    timer: 3000,
-                    timerProgressBar: true
-                });
-                Toast.fire({
-                    icon: 'success',
-                    title: 'Login Berhasil!',
-                    text: 'Selamat datang kembali, <?php echo htmlspecialchars($_SESSION['first_name']); ?>!'
-                });
-            });
+            Swal.fire('Berhasil!', 'Selamat datang kembali!', 'success');
         </script>
+        <?php unset($_SESSION['login_success']); ?>
     <?php endif; ?>
 </body>
 

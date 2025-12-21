@@ -95,7 +95,7 @@ include '../includes/admin-header.php';
                                 <i class="fa fa-times mr-1"></i> Tolak
                             </button>
                         </form>
-                        <a href="../event-detail.php?id=<?php echo $event['id']; ?>" target="_blank" class="bg-gray-100 hover:bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm font-bold transition">
+                        <a href="event-detail.php?id=<?php echo $event['id']; ?>" target="_blank" class="bg-gray-100 hover:bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm font-bold transition">
                             Lihat Detail
                         </a>
                     </div>
